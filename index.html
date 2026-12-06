@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Habits</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Habits">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'%3E%3Crect width='180' height='180' fill='%23fff'/%3E%3Crect x='30' y='30' width='52' height='52' rx='8' fill='%23000'/%3E%3Crect x='98' y='30' width='52' height='52' rx='8' fill='%23000'/%3E%3Crect x='30' y='98' width='52' height='52' rx='8' fill='%23000'/%3E%3Crect x='98' y='98' width='52' height='52' rx='8' stroke='%23000' stroke-width='7' fill='none'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --ink: #000;
+    --paper: #fff;
+    --quiet: #8a8a8e;
+    --hair: #e3e3e6;
+    --sunk: #f2f2f4;
+    --radius: 12px;
+    --tap: 58px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --ink: #fff; --paper: #000; --quiet: #8d8d93;
+      --hair: #2a2a2d; --sunk: #141416;
+    }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; padding: 0; background: var(--paper); }
+  body {
+    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+    font-size: 17px;
+    line-height: 1.3;
+    padding:
+      env(safe-area-inset-top) env(safe-area-inset-right)
+      calc(env(safe-area-inset-bottom) + 24px) env(safe-area-inset-left);
+    overscroll-behavior-y: contain;
+  }
+  .wrap { max-width: 560px; margin: 0 auto; padding: 0 18px; }
+
+  /* ---------- header ---------- */
+  header { padding: 22px 0 10px; }
+  h1 {
+    font-size: 30px; font-weight: 700; letter-spacing: -0.5px;
+    margin: 0 0 2px;
+  }
+  .sub { color: var(--quiet); font-size: 15px; font-weight: 500; }
+
+  /* ---------- day strip ---------- */
+  .days {
+    display: flex; gap: 5px; margin: 16px 0 6px;
+    overflow-x: auto; scrollbar-width: none; padding-bottom: 2px;
+  }
+  .days::-webkit-scrollbar { display: none; }
+  .day {
+    flex: 1 1 0; min-width: 40px; padding: 8px 0 9px;
+    border: 0; background: var(--sunk); color: var(--ink);
+    border-radius: 10px; font: inherit; text-align: center; cursor: pointer;
+  }
+  .day .dow { display: block; font-size: 12px; font-weight: 600; color: var(--quiet); }
+  .day .dom { display: block; font-size: 19px; font-weight: 600; margin-top: 2px; }
+  .day[aria-pressed="true"] { background: var(--ink); }
+  .day[aria-pressed="true"] .dow,
+  .day[aria-pressed="true"] .dom { color: var(--paper); }
+  .day .pips {
+    display: block; height: 3px; margin: 6px auto 0; border-radius: 2px;
+    background: var(--ink); opacity: 0.3;
+  }
+  .day[aria-pressed="true"] .pips { background: var(--paper); opacity: 0.85; }
+
+  /* ---------- habit list ---------- */
+  ul { list-style: none; margin: 14px 0 0; padding: 0; }
+  li + li { margin-top: 8px; }
+  .habit {
+    width: 100%; min-height: var(--tap);
+    display: flex; align-items: center; gap: 14px;
+    padding: 12px 14px; border: 1px solid var(--hair);
+    border-radius: var(--radius); background: var(--paper);
+    font: inherit; color: var(--ink); text-align: left; cursor: pointer;
+    transition: background .12s ease, border-color .12s ease, transform .08s ease;
+  }
+  .habit:active { transform: scale(0.985); }
+  .habit[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); }
+  .habit[aria-pressed="true"] .name,
+  .habit[aria-pressed="true"] .meta { color: var(--paper); }
+  .habit[aria-pressed="true"] .meta { opacity: 0.66; }
+
+  .box {
+    flex: 0 0 auto; width: 26px; height: 26px; border-radius: 7px;
+    border: 2px solid var(--ink); position: relative;
+  }
+  .habit[aria-pressed="true"] .box { border-color: var(--paper); background: var(--paper); }
+  .habit[aria-pressed="true"] .box::after {
+    content: ""; position: absolute; left: 7px; top: 2px;
+    width: 7px; height: 13px; border: solid var(--ink);
+    border-width: 0 2.5px 2.5px 0; transform: rotate(42deg);
+  }
+  .text { flex: 1 1 auto; min-width: 0; }
+  .name {
+    display: block; font-size: 18px; font-weight: 600; letter-spacing: -0.2px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .meta { display: block; font-size: 13px; font-weight: 500; color: var(--quiet); margin-top: 3px; }
+
+  /* ---------- footer ---------- */
+  footer {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; margin-top: 22px; padding-top: 14px;
+    border-top: 1px solid var(--hair);
+    font-size: 14px; font-weight: 500; color: var(--quiet);
+  }
+  button.plain {
+    border: 0; background: none; font: inherit; font-weight: 600;
+    color: var(--ink); padding: 6px 0; cursor: pointer;
+  }
+  .pending { color: var(--ink); }
+  .error { color: var(--ink); font-weight: 600; }
+
+  .skeleton { opacity: 0.35; }
+  .empty { padding: 40px 0; color: var(--quiet); }
+
+  /* ---------- setup, shown only when the server cannot be reached ---------- */
+  #setup { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--hair); }
+  #setup h2 { font-size: 17px; font-weight: 600; margin: 0 0 6px; }
+  #setup p { margin: 0 0 12px; font-size: 15px; color: var(--quiet); line-height: 1.45; }
+  #setup input {
+    width: 100%; min-height: 50px; padding: 12px 14px; font: inherit;
+    color: var(--ink); background: var(--paper);
+    border: 1px solid var(--hair); border-radius: var(--radius);
+  }
+  button.solid {
+    width: 100%; min-height: 50px; margin-top: 10px; font: inherit;
+    font-weight: 600; color: var(--paper); background: var(--ink);
+    border: 0; border-radius: var(--radius); cursor: pointer;
+  }
+  .fine { font-size: 13px !important; margin: 12px 0 0 !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1 id="heading">Habits</h1>
+    <div class="sub" id="subhead">Loading…</div>
+  </header>
+
+  <div class="days" id="days" role="group" aria-label="Choose a day"></div>
+
+  <ul id="list" class="skeleton"></ul>
+
+  <section id="setup" hidden>
+    <h2>Point this at your server</h2>
+    <p id="why"></p>
+    <input id="server" type="url" inputmode="url" autocomplete="off"
+           autocapitalize="off" spellcheck="false"
+           placeholder="http://your-mac.local:8080">
+    <button class="solid" id="save" type="button">Connect</button>
+    <p class="fine">Stored in this browser only. The sheet is written by your
+      own machine — this page never holds a Google credential.</p>
+  </section>
+
+  <footer>
+    <span id="status">Loading…</span>
+    <button class="plain" id="refresh" type="button">Refresh</button>
+  </footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var WINDOW_DAYS = 30;      // enough for a 30-day rate and a long streak
+  var STRIP_DAYS = 7;        // days offered in the picker
+  var QUEUE_KEY = "habits.queue.v1";
+  var SERVER_KEY = "habits.server";
+
+  /* Where the sheet is written. Served by that same server, this is "" and
+     every call is same-origin. Served from anywhere else — GitHub Pages, say —
+     it has to be told, and a browser will only allow it over https. */
+  function base() {
+    try { return localStorage.getItem(SERVER_KEY) || ""; } catch (e) { return ""; }
+  }
+  function api(path) { return base().replace(/\/+$/, "") + path; }
+
+  var state = null;          // {habits, days, today}
+  var selected = null;       // YYYY-MM-DD
+  var busy = false;
+
+  var elDays = document.getElementById("days");
+  var elList = document.getElementById("list");
+  var elStatus = document.getElementById("status");
+  var elSub = document.getElementById("subhead");
+  var elHeading = document.getElementById("heading");
+
+  /* ---------- the offline queue ----------
+     A tap must feel instant and must survive a dead link, so it goes to
+     localStorage first and the network second. Nothing is lost by walking
+     out of Wi-Fi mid-tap. */
+  function queue() {
+    try { return JSON.parse(localStorage.getItem(QUEUE_KEY) || "[]"); }
+    catch (e) { return []; }
+  }
+  function setQueue(q) {
+    try { localStorage.setItem(QUEUE_KEY, JSON.stringify(q)); } catch (e) {}
+  }
+  function enqueue(tick) {
+    var q = queue().filter(function (t) { return !(t.d === tick.d && t.h === tick.h); });
+    q.push(tick);
+    setQueue(q);
+  }
+
+  function fmtDate(iso) {
+    var p = iso.split("-");
+    return new Date(+p[0], +p[1] - 1, +p[2]);
+  }
+  function iso(d) {
+    return d.getFullYear() + "-" +
+      String(d.getMonth() + 1).padStart(2, "0") + "-" +
+      String(d.getDate()).padStart(2, "0");
+  }
+  function clock() {
+    var d = new Date();
+    return String(d.getHours()).padStart(2, "0") + ":" +
+           String(d.getMinutes()).padStart(2, "0");
+  }
+
+  function doneOn(habit, day) {
+    if (!state || !state.days[day]) return false;
+    var i = state.habits.indexOf(habit);
+    return i >= 0 && state.days[day][i] === 1;
+  }
+  function setLocal(habit, day, value) {
+    if (!state.days[day]) state.days[day] = state.habits.map(function () { return 0; });
+    var i = state.habits.indexOf(habit);
+    if (i >= 0) state.days[day][i] = value ? 1 : 0;
+  }
+
+  /* Streak counts back from today, but an untouched today does not break it:
+     the day is not over yet. */
+  function streak(habit) {
+    var today = fmtDate(state.today), n = 0;
+    for (var i = 0; i < WINDOW_DAYS; i++) {
+      var d = new Date(today); d.setDate(today.getDate() - i);
+      if (doneOn(habit, iso(d))) n++;
+      else if (i > 0) break;
+    }
+    return n;
+  }
+  /* Rate over the days actually held, and the label says how many: a window
+     that comes back shorter must not silently inflate the percentage. */
+  function rate(habit) {
+    var today = fmtDate(state.today), hit = 0, seen = 0;
+    for (var i = 0; i < WINDOW_DAYS; i++) {
+      var d = new Date(today); d.setDate(today.getDate() - i);
+      var key = iso(d);
+      if (!(key in state.days)) continue;
+      seen++;
+      if (doneOn(habit, key)) hit++;
+    }
+    return { pct: seen ? Math.round((hit / seen) * 100) : 0, seen: seen };
+  }
+  function metaText(habit) {
+    var r = rate(habit);
+    return streak(habit) + "d streak · " + r.pct + "% of " + r.seen + " days";
+  }
+
+  function drawDays() {
+    var today = fmtDate(state.today);
+    elDays.innerHTML = "";
+    for (var i = STRIP_DAYS - 1; i >= 0; i--) {
+      var d = new Date(today); d.setDate(today.getDate() - i);
+      var key = iso(d);
+      var row = state.days[key] || [];
+      var hit = row.filter(function (v) { return v === 1; }).length;
+      var b = document.createElement("button");
+      b.className = "day";
+      b.type = "button";
+      b.setAttribute("aria-pressed", key === selected ? "true" : "false");
+      b.dataset.day = key;
+      var pct = state.habits.length ? Math.round(100 * hit / state.habits.length) : 0;
+      b.innerHTML =
+        '<span class="dow">' + ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"][d.getDay()] + "</span>" +
+        '<span class="dom">' + d.getDate() + "</span>" +
+        '<span class="pips" style="width:' + Math.max(pct, 10) + '%"></span>';
+      elDays.appendChild(b);
+    }
+    // Today sits at the right-hand end; if the strip has to scroll, that is
+    // the end worth seeing.
+    var on = elDays.querySelector('[aria-pressed="true"]');
+    if (on && on.scrollIntoView) on.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  function drawList() {
+    elList.classList.remove("skeleton");
+    elList.innerHTML = "";
+    if (!state.habits.length) {
+      elList.innerHTML = '<li class="empty">No habits in the sheet yet.</li>';
+      return;
+    }
+    state.habits.forEach(function (name) {
+      var on = doneOn(name, selected);
+      var li = document.createElement("li");
+      var b = document.createElement("button");
+      b.className = "habit";
+      b.type = "button";
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+      b.dataset.habit = name;
+      b.innerHTML =
+        '<span class="box"></span>' +
+        '<span class="text">' +
+          '<span class="name"></span>' +
+          '<span class="meta"></span>' +
+        "</span>";
+      b.querySelector(".meta").textContent = metaText(name);
+      b.querySelector(".name").textContent = name;   // never trust sheet text as markup
+      li.appendChild(b);
+      elList.appendChild(li);
+    });
+  }
+
+  function drawHeader() {
+    var d = fmtDate(selected);
+    var today = state.today;
+    var label = selected === today
+      ? "Today"
+      : d.toLocaleDateString(undefined, { weekday: "long" });
+    var count = (state.days[selected] || []).filter(function (v) { return v === 1; }).length;
+    elHeading.textContent = label;
+    elSub.textContent = d.toLocaleDateString(undefined, { day: "numeric", month: "long" }) +
+      " · " + count + " of " + state.habits.length + " done";
+  }
+
+  function draw() { drawDays(); drawList(); drawHeader(); }
+
+  function setStatus(text, cls) {
+    elStatus.className = cls || "";
+    elStatus.textContent = text;
+  }
+
+  function apply(data) {
+    state = { habits: data.habits || [], days: data.days || {}, today: data.today };
+    if (!selected || !(selected in state.days)) selected = state.today;
+    // Anything still queued has not reached the sheet; keep showing it as done.
+    queue().forEach(function (t) { setLocal(t.h, t.d, t.v); });
+    draw();
+  }
+
+  function load() {
+    setStatus("Loading…");
+    fetch(api("/habits/state?days=" + WINDOW_DAYS), { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        if (data.ok === false) throw new Error(data.error || "sheet error");
+        document.getElementById("setup").hidden = true;
+        apply(data);
+        flush();
+      })
+      .catch(function (err) {
+        setStatus("Can't reach the server", "error");
+        showSetup();
+        console.error(err);
+      });
+  }
+
+  /* Send whatever is queued. The server returns the merged state, so one
+     round trip both writes and refreshes. */
+  function flush() {
+    var q = queue();
+    if (!q.length) {
+      setStatus("Synced " + clock());
+      return;
+    }
+    if (busy) return;
+    busy = true;
+    setStatus(q.length + (q.length === 1 ? " tap to sync…" : " taps to sync…"), "pending");
+    fetch(api("/habits/sync"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      // Ask for the window we display: a shorter one back would shrink the
+      // denominator and make every rate jump on sync.
+      body: JSON.stringify({ ticks: q, days: WINDOW_DAYS })
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        if (data.ok === false) throw new Error(data.error || "sheet error");
+        // Only clear what we actually sent: a tap made mid-flight stays queued.
+        var sent = {};
+        q.forEach(function (t) { sent[t.d + "|" + t.h] = t.v; });
+        setQueue(queue().filter(function (t) {
+          var k = t.d + "|" + t.h;
+          return !(k in sent && sent[k] === t.v);
+        }));
+        busy = false;
+        apply(data);
+        if (queue().length) flush(); else setStatus("Saved to the sheet " + clock());
+      })
+      .catch(function (err) {
+        busy = false;
+        setStatus(queue().length + " waiting · will retry", "pending");
+        console.error(err);
+      });
+  }
+
+  /* ---------- setup ----------
+     This page is only a front end: the Google credential lives on the server,
+     never here. Hosted anywhere but that server it has to be told where to
+     look, and a browser blocks an https page calling an http address, so a
+     Pages copy needs the server reachable over https (a tunnel) to work. */
+  function showSetup() {
+    var box = document.getElementById("setup");
+    var why = document.getElementById("why");
+    var here = location.protocol;
+    var there = base();
+    var msg;
+    if (here === "https:" && there.indexOf("http://") === 0) {
+      msg = "This page is on https and the server address is http, so the " +
+            "browser blocks the call as mixed content. Open the page from the " +
+            "server itself, or give the server an https address.";
+    } else if (here === "https:" && !there) {
+      msg = "Hosted here, the page has no server to talk to. Open it from " +
+            "your own machine at /log instead, or enter an https address for it.";
+    } else {
+      msg = "No answer from " + (there || "this address") + ". Check the " +
+            "server is running and that you are on the same network.";
+    }
+    why.textContent = msg;
+    document.getElementById("server").value = there;
+    box.hidden = false;
+  }
+
+  document.getElementById("save").addEventListener("click", function () {
+    var v = document.getElementById("server").value.trim().replace(/\/+$/, "");
+    try { v ? localStorage.setItem(SERVER_KEY, v) : localStorage.removeItem(SERVER_KEY); }
+    catch (e) {}
+    document.getElementById("setup").hidden = true;
+    load();
+  });
+
+  /* ---------- events ---------- */
+  elList.addEventListener("click", function (e) {
+    var b = e.target.closest(".habit");
+    if (!b || !state) return;
+    var name = b.dataset.habit;
+    var now = !(b.getAttribute("aria-pressed") === "true");
+    b.setAttribute("aria-pressed", now ? "true" : "false");   // instant, before any network
+    setLocal(name, selected, now);
+    enqueue({ d: selected, h: name, v: now ? 1 : 0 });
+    drawDays(); drawHeader();
+    b.querySelector(".meta").textContent = metaText(name);
+    if (navigator.vibrate) navigator.vibrate(8);
+    flush();
+  });
+
+  elDays.addEventListener("click", function (e) {
+    var b = e.target.closest(".day");
+    if (!b || !state) return;
+    selected = b.dataset.day;
+    draw();
+  });
+
+  document.getElementById("refresh").addEventListener("click", load);
+  window.addEventListener("online", flush);
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) load();
+  });
+
+  load();
+})();
+</script>
+</body>
+</html>
