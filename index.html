@@ -136,7 +136,10 @@
     font-weight: 600; color: var(--paper); background: var(--ink);
     border: 0; border-radius: var(--radius); cursor: pointer;
   }
+  #setup label { display: block; font-size: 13px; font-weight: 600;
+    color: var(--quiet); margin: 10px 0 5px; }
   .fine { font-size: 13px !important; margin: 12px 0 0 !important; }
+  .fine input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--ink); }
 </style>
 </head>
 <body>
@@ -151,14 +154,23 @@
   <ul id="list" class="skeleton"></ul>
 
   <section id="setup" hidden>
-    <h2>Point this at your server</h2>
+    <h2 id="setupTitle">Connect to your sheet</h2>
     <p id="why"></p>
-    <input id="server" type="url" inputmode="url" autocomplete="off"
-           autocapitalize="off" spellcheck="false"
-           placeholder="http://your-mac.local:8080">
-    <button class="solid" id="save" type="button">Connect</button>
-    <p class="fine">Stored in this browser only. The sheet is written by your
-      own machine — this page never holds a Google credential.</p>
+    <div id="fields">
+      <label for="clientId">Google OAuth client ID</label>
+      <input id="clientId" type="text" inputmode="url" autocomplete="off"
+             autocapitalize="off" spellcheck="false"
+             placeholder="…apps.googleusercontent.com">
+      <label for="sheetId">Sheet ID</label>
+      <input id="sheetId" type="text" autocomplete="off" autocapitalize="off"
+             spellcheck="false" placeholder="from the sheet's URL">
+      <label for="tabName">Tab name</label>
+      <input id="tabName" type="text" autocomplete="off" autocapitalize="off"
+             spellcheck="false" placeholder="Habits">
+    </div>
+    <button class="solid" id="save" type="button">Save and sign in</button>
+    <p class="fine" id="fine">Stored in this browser only. Nothing is sent
+      anywhere but Google.</p>
   </section>
 
   <footer>
@@ -174,16 +186,13 @@
   var WINDOW_DAYS = 30;      // enough for a 30-day rate and a long streak
   var STRIP_DAYS = 7;        // days offered in the picker
   var QUEUE_KEY = "habits.queue.v1";
-  var SERVER_KEY = "habits.server";
+  var CFG_KEY = "habits.cfg.v1";
 
-  /* Where the sheet is written. Served by that same server, this is "" and
-     every call is same-origin. Served from anywhere else — GitHub Pages, say —
-     it has to be told, and a browser will only allow it over https. */
-  function base() {
-    try { return localStorage.getItem(SERVER_KEY) || ""; } catch (e) { return ""; }
-  }
-  function api(path) { return base().replace(/\/+$/, "") + path; }
-
+  /* ---------- two ways to reach the sheet ----------
+     Served by the habit server itself, this page uses that server and you
+     never sign in. Served from anywhere else -- GitHub Pages -- it talks to
+     the Sheets API directly with a Google token. Same screen either way. */
+  var backend = null;
   var state = null;          // {habits, days, today}
   var selected = null;       // YYYY-MM-DD
   var busy = false;
@@ -194,10 +203,10 @@
   var elSub = document.getElementById("subhead");
   var elHeading = document.getElementById("heading");
 
+
   /* ---------- the offline queue ----------
      A tap must feel instant and must survive a dead link, so it goes to
-     localStorage first and the network second. Nothing is lost by walking
-     out of Wi-Fi mid-tap. */
+     localStorage first and the network second. */
   function queue() {
     try { return JSON.parse(localStorage.getItem(QUEUE_KEY) || "[]"); }
     catch (e) { return []; }
@@ -209,6 +218,14 @@
     var q = queue().filter(function (t) { return !(t.d === tick.d && t.h === tick.h); });
     q.push(tick);
     setQueue(q);
+  }
+
+  function cfg() {
+    try { return JSON.parse(localStorage.getItem(CFG_KEY) || "{}"); }
+    catch (e) { return {}; }
+  }
+  function setCfg(v) {
+    try { localStorage.setItem(CFG_KEY, JSON.stringify(v)); } catch (e) {}
   }
 
   function fmtDate(iso) {
@@ -347,45 +364,225 @@
     draw();
   }
 
+  /* ---------- backend: the habit server on this origin ---------- */
+  var serverBackend = {
+    name: "server",
+    load: function () {
+      return fetch("/habits/state?days=" + WINDOW_DAYS, { cache: "no-store" })
+        .then(readJson);
+    },
+    write: function (ticks) {
+      return fetch("/habits/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ticks: ticks, days: WINDOW_DAYS })
+      }).then(readJson);
+    }
+  };
+
+  function readJson(r) {
+    return r.json().then(function (d) {
+      if (!r.ok || d.ok === false) throw new Error(d.error || ("HTTP " + r.status));
+      return d;
+    });
+  }
+
+  /* ---------- backend: Google Sheets, straight from the browser ----------
+     Dates in the sheet are serial numbers counted from 1899-12-30 and the
+     ticks are booleans, which is what UNFORMATTED_VALUE returns. Rows and
+     columns are located by matching the sheet's own first column and header
+     row, never by arithmetic, so a sorted sheet or an inserted habit still
+     lands the right cell. */
+  var EPOCH = Date.UTC(1899, 11, 30);
+  var DAY = 86400000;
+  function fromSerial(n) {
+    var d = new Date(EPOCH + Math.round(n) * DAY);
+    return d.getUTCFullYear() + "-" +
+      String(d.getUTCMonth() + 1).padStart(2, "0") + "-" +
+      String(d.getUTCDate()).padStart(2, "0");
+  }
+  function colLetter(i) {           // 0 -> A
+    var out = "";
+    i += 1;
+    while (i > 0) { var r = (i - 1) % 26; out = String.fromCharCode(65 + r) + out; i = (i - r - 1) / 26; }
+    return out;
+  }
+
+  var token = null;                 // kept in memory only, never stored
+  var tokenClient = null;
+
+  function gsiReady() {
+    return new Promise(function (resolve, reject) {
+      if (window.google && google.accounts && google.accounts.oauth2) return resolve();
+      var s = document.createElement("script");
+      s.src = "https://accounts.google.com/gsi/client";
+      s.onload = resolve;
+      s.onerror = function () { reject(new Error("Could not load Google sign-in")); };
+      document.head.appendChild(s);
+    });
+  }
+
+  function authorise(interactive) {
+    var c = cfg();
+    if (!c.clientId || !c.sheetId) return Promise.reject(new Error("not configured"));
+    return gsiReady().then(function () {
+      return new Promise(function (resolve, reject) {
+        if (!tokenClient || tokenClient._id !== c.clientId || tokenClient._scope !== scope()) {
+          tokenClient = google.accounts.oauth2.initTokenClient({
+            client_id: c.clientId,
+            scope: scope(),
+            callback: function () {}
+          });
+          tokenClient._id = c.clientId;
+          tokenClient._scope = scope();
+        }
+        tokenClient.callback = function (resp) {
+          if (resp.error) return reject(new Error(resp.error_description || resp.error));
+          token = resp.access_token;
+          resolve(token);
+        };
+        tokenClient.error_callback = function (err) {
+          reject(new Error((err && err.type) || "sign-in cancelled"));
+        };
+        // "" asks for a silent grant when one already exists; only the first
+        // visit, or a revoked grant, should show a consent screen.
+        tokenClient.requestAccessToken({ prompt: interactive ? "consent" : "" });
+      });
+    });
+  }
+
+  function scope() {
+    // Narrow by default. drive.file covers only files this app created or the
+    // user opened with it; if Google refuses the sheet we offer the wider one
+    // rather than asking for it up front.
+    return cfg().wide
+      ? "https://www.googleapis.com/auth/spreadsheets"
+      : "https://www.googleapis.com/auth/drive.file";
+  }
+
+  function sheetsFetch(path, init) {
+    var c = cfg();
+    init = init || {};
+    init.headers = Object.assign({ Authorization: "Bearer " + token }, init.headers || {});
+    return fetch("https://sheets.googleapis.com/v4/spreadsheets/" +
+                 encodeURIComponent(c.sheetId) + path, init)
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          if (!r.ok) {
+            var e = new Error((d.error && d.error.message) || ("HTTP " + r.status));
+            e.status = r.status;
+            throw e;
+          }
+          return d;
+        });
+      });
+  }
+
+  var sheetRows = null;             // raw grid, kept so writes can find cells
+
+  var googleBackend = {
+    name: "google",
+    load: function () {
+      return authorise(false).then(readSheet);
+    },
+    write: function (ticks) {
+      return authorise(false).then(function () {
+        var c = cfg();
+        var tab = c.tab || "Habits";
+        var header = sheetRows[0].map(function (x) { return String(x).trim(); });
+        var data = [];
+        ticks.forEach(function (t) {
+          var col = header.indexOf(t.h);
+          if (col < 1) return;                       // unknown habit: skip, never guess
+          for (var r = 1; r < sheetRows.length; r++) {
+            var row = sheetRows[r];
+            if (row && row.length && fromSerial(row[0]) === t.d) {
+              data.push({
+                range: tab + "!" + colLetter(col) + (r + 1),
+                values: [[!!t.v]]
+              });
+              return;
+            }
+          }
+        });
+        if (!data.length) return readSheet();
+        return sheetsFetch("/values:batchUpdate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ valueInputOption: "RAW", data: data })
+        }).then(readSheet);
+      });
+    }
+  };
+
+  function readSheet() {
+    var c = cfg();
+    var tab = c.tab || "Habits";
+    return sheetsFetch("/values/" + encodeURIComponent(tab + "!A1:Z5000") +
+                       "?valueRenderOption=UNFORMATTED_VALUE")
+      .then(function (d) {
+        sheetRows = d.values || [];
+        if (!sheetRows.length) throw new Error("that tab is empty");
+        var header = sheetRows[0].map(function (x) { return String(x).trim(); });
+        var habits = header.slice(1).filter(Boolean);
+        var byDate = {};
+        for (var r = 1; r < sheetRows.length; r++) {
+          var row = sheetRows[r];
+          if (!row || !row.length || typeof row[0] !== "number") continue;
+          byDate[fromSerial(row[0])] = habits.map(function (_, i) {
+            return row[i + 1] === true || row[i + 1] === 1 ? 1 : 0;
+          });
+        }
+        var today = iso(new Date()), days = {};
+        for (var i = WINDOW_DAYS - 1; i >= 0; i--) {
+          var d = new Date(); d.setDate(d.getDate() - i);
+          var key = iso(d);
+          if (key in byDate) days[key] = byDate[key];
+        }
+        return { ok: true, today: today, habits: habits, days: days };
+      });
+  }
+
+  /* ---------- choosing one ---------- */
+  function choose() {
+    // Probe this origin first: if the habit server answers, use it and skip
+    // sign-in entirely.
+    return fetch("/habits/state?days=1", { cache: "no-store" })
+      .then(function (r) { return r.ok ? serverBackend : googleBackend; })
+      .catch(function () { return googleBackend; });
+  }
+
   function load() {
     setStatus("Loading…");
-    fetch(api("/habits/state?days=" + WINDOW_DAYS), { cache: "no-store" })
-      .then(function (r) { return r.json(); })
+    var pick = backend ? Promise.resolve(backend) : choose();
+    pick.then(function (b) {
+      backend = b;
+      return b.load();
+    })
       .then(function (data) {
-        if (data.ok === false) throw new Error(data.error || "sheet error");
         document.getElementById("setup").hidden = true;
         apply(data);
         flush();
       })
       .catch(function (err) {
-        setStatus("Can't reach the server", "error");
-        showSetup();
-        console.error(err);
+        setStatus(backend === serverBackend ? "Can't reach the server" : "Not connected", "error");
+        showSetup(err);
+        // "not configured" is the ordinary first run, not a fault.
+        if (!err || err.message !== "not configured") console.error(err);
       });
   }
 
-  /* Send whatever is queued. The server returns the merged state, so one
+  /* Send whatever is queued; the backend hands back the merged state, so one
      round trip both writes and refreshes. */
   function flush() {
     var q = queue();
-    if (!q.length) {
-      setStatus("Synced " + clock());
-      return;
-    }
-    if (busy) return;
+    if (!q.length) { setStatus("Synced " + clock()); return; }
+    if (busy || !backend) return;
     busy = true;
     setStatus(q.length + (q.length === 1 ? " tap to sync…" : " taps to sync…"), "pending");
-    fetch(api("/habits/sync"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      // Ask for the window we display: a shorter one back would shrink the
-      // denominator and make every rate jump on sync.
-      body: JSON.stringify({ ticks: q, days: WINDOW_DAYS })
-    })
-      .then(function (r) { return r.json(); })
+    backend.write(q)
       .then(function (data) {
-        if (data.ok === false) throw new Error(data.error || "sheet error");
-        // Only clear what we actually sent: a tap made mid-flight stays queued.
+        // Clear only what we sent: a tap made mid-flight stays queued.
         var sent = {};
         q.forEach(function (t) { sent[t.d + "|" + t.h] = t.v; });
         setQueue(queue().filter(function (t) {
@@ -403,39 +600,57 @@
       });
   }
 
-  /* ---------- setup ----------
-     This page is only a front end: the Google credential lives on the server,
-     never here. Hosted anywhere but that server it has to be told where to
-     look, and a browser blocks an https page calling an http address, so a
-     Pages copy needs the server reachable over https (a tunnel) to work. */
-  function showSetup() {
+  /* ---------- setup ---------- */
+  function showSetup(err) {
+    var c = cfg();
     var box = document.getElementById("setup");
-    var why = document.getElementById("why");
-    var here = location.protocol;
-    var there = base();
     var msg;
-    if (here === "https:" && there.indexOf("http://") === 0) {
-      msg = "This page is on https and the server address is http, so the " +
-            "browser blocks the call as mixed content. Open the page from the " +
-            "server itself, or give the server an https address.";
-    } else if (here === "https:" && !there) {
-      msg = "Hosted here, the page has no server to talk to. Open it from " +
-            "your own machine at /log instead, or enter an https address for it.";
+    if (err && err.status === 404) {
+      msg = "Signed in, but Google will not show that sheet to this app. " +
+            "That is what the narrow drive.file permission does when the file " +
+            "was created by something else. Tick wider access below and sign " +
+            "in again, or check the sheet ID.";
+      c.offerWide = true;
+    } else if (err && (err.status === 403 || err.status === 401)) {
+      msg = "Google refused: " + err.message;
+      c.offerWide = true;
+    } else if (!c.clientId || !c.sheetId) {
+      msg = "This copy talks to Google directly, so it needs a web OAuth " +
+            "client ID of your own and the sheet's ID. Both live in this " +
+            "browser only.";
     } else {
-      msg = "No answer from " + (there || "this address") + ". Check the " +
-            "server is running and that you are on the same network.";
+      msg = err ? err.message : "Not connected.";
     }
-    why.textContent = msg;
-    document.getElementById("server").value = there;
+    document.getElementById("why").textContent = msg;
+    // Nothing is loading any more; leaving the subhead on "Loading…" under a
+    // visible setup form reads as a hang.
+    if (!state) elSub.textContent = "Not connected yet";
+    document.getElementById("clientId").value = c.clientId || "";
+    document.getElementById("sheetId").value = c.sheetId || "";
+    document.getElementById("tabName").value = c.tab || "Habits";
+    var fine = document.getElementById("fine");
+    if (c.offerWide) {
+      fine.innerHTML = '<label style="display:flex;gap:8px;align-items:center">' +
+        '<input type="checkbox" id="wide"' + (c.wide ? " checked" : "") + '> ' +
+        'Allow access to my spreadsheets (wider, but works when drive.file will not)</label>';
+    }
     box.hidden = false;
   }
 
   document.getElementById("save").addEventListener("click", function () {
-    var v = document.getElementById("server").value.trim().replace(/\/+$/, "");
-    try { v ? localStorage.setItem(SERVER_KEY, v) : localStorage.removeItem(SERVER_KEY); }
-    catch (e) {}
-    document.getElementById("setup").hidden = true;
-    load();
+    var c = cfg();
+    c.clientId = document.getElementById("clientId").value.trim();
+    c.sheetId = document.getElementById("sheetId").value.trim()
+      .replace(/^https:\/\/docs\.google\.com\/spreadsheets\/d\//, "").split("/")[0];
+    c.tab = document.getElementById("tabName").value.trim() || "Habits";
+    var w = document.getElementById("wide");
+    if (w) c.wide = w.checked;
+    setCfg(c);
+    token = null; tokenClient = null; backend = googleBackend;
+    setStatus("Signing in…");
+    authorise(true)
+      .then(function () { document.getElementById("setup").hidden = true; return load(); })
+      .catch(function (e) { setStatus("Sign-in failed", "error"); showSetup(e); });
   });
 
   /* ---------- events ---------- */
