@@ -32,6 +32,17 @@ itself touches. If Google refuses to show the sheet under it, the page says so
 and offers a box for the wider `spreadsheets` scope rather than quietly asking
 for more than it needs.
 
+Rather than typing a 72-character client ID on a phone, the page accepts a
+setup link and keeps nothing in the address bar:
+
+```
+https://yourname.github.io/habits-log/#id=<CLIENT_ID>&sheet=<SHEET_ID>&tab=Habits
+```
+
+The fragment is the one part of a URL a browser never sends to a server, so
+opening that link does not hand the ids to GitHub. The page saves them and
+strips the fragment immediately.
+
 Setting up the client ID, once:
 
 1. Google Cloud console → **APIs & Services → Credentials**.

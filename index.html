@@ -228,6 +228,32 @@
     try { localStorage.setItem(CFG_KEY, JSON.stringify(v)); } catch (e) {}
   }
 
+  /* A setup link can carry the two ids in the fragment:
+       …/habits-log/#id=<client id>&sheet=<sheet id>&tab=Habits
+     The fragment is the one part of a URL a browser never sends to the
+     server, so opening the link does not hand the ids to GitHub. They are
+     saved here and the fragment is stripped straight away, so the address
+     bar — and anything that later copies it — keeps nothing. */
+  function adoptFragment() {
+    var frag = location.hash.replace(/^#/, "");
+    if (!frag) return;
+    var got = {}, any = false;
+    frag.split("&").forEach(function (pair) {
+      var i = pair.indexOf("=");
+      if (i < 1) return;
+      var k = pair.slice(0, i), v = decodeURIComponent(pair.slice(i + 1));
+      if (k === "id") { got.clientId = v; any = true; }
+      else if (k === "sheet") { got.sheetId = v; any = true; }
+      else if (k === "tab") { got.tab = v; any = true; }
+    });
+    if (!any) return;
+    var c = cfg();
+    Object.keys(got).forEach(function (k) { c[k] = got[k]; });
+    setCfg(c);
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+  adoptFragment();
+
   function fmtDate(iso) {
     var p = iso.split("-");
     return new Date(+p[0], +p[1] - 1, +p[2]);
