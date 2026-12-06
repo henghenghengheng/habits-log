@@ -179,6 +179,7 @@
   </footer>
 </div>
 
+<script src="https://accounts.google.com/gsi/client" async defer></script>
 <script>
 (function () {
   "use strict";
@@ -253,7 +254,6 @@
     history.replaceState(null, "", location.pathname + location.search);
   }
   adoptFragment();
-  adoptAuthFragment();
 
   function fmtDate(iso) {
     var p = iso.split("-");
@@ -435,21 +435,25 @@
     return out;
   }
 
-  /* ---------- Google sign-in, by redirect ----------
-     Google's token client opens a popup. On a phone that is a dead end:
-     iOS blocks a popup that no tap opened, and a home-screen web app has
-     nowhere sensible to put one, so the page sat in an "allow popups" loop.
-     A full-page redirect has neither problem — it is the whole window, so
-     there is nothing to block — and it drops the third-party sign-in script
-     as well, leaving no outside code on the page at all. */
+  /* ---------- Google sign-in ----------
+     Google's token client opens a popup, and that is the only browser flow
+     it still offers a client made today: the redirect (implicit) flow is
+     refused, whatever is registered against the client.
+
+     A popup is fine as long as a tap opens it. What broke the phone was
+     asking for a token during page load, with no tap behind it — iOS blocks
+     that, and allowing popups does not help because the next load asks
+     again, so the prompt returns forever. So: never request a token except
+     from inside a tap handler, keep the script loaded in advance so no
+     network round trip can break the gesture, and cache the token for its
+     full hour so the popup is a rare event rather than a per-launch one. */
 
   var TOK_KEY = "habits.tok.v1";
-  var STATE_KEY = "habits.oauth.state";
-  var TRIED_KEY = "habits.oauth.tried";
+  var token = null;
+  var tokenClient = null;
 
-  function redirectUri() {
-    // Must match the console entry exactly, so normalise index.html away.
-    return location.origin + location.pathname.replace(/index\.html$/, "");
+  function gsiLoaded() {
+    return !!(window.google && google.accounts && google.accounts.oauth2);
   }
 
   function storedToken() {
@@ -475,72 +479,44 @@
     try { localStorage.removeItem(TOK_KEY); } catch (e) {}
   }
 
-  var authError = null;
-
-  /* Read a token Google has just handed back in the fragment. Runs before
-     anything else, and clears the hash either way so a reload cannot replay
-     it. */
-  function adoptAuthFragment() {
-    var frag = location.hash.replace(/^#/, "");
-    if (!frag || frag.indexOf("access_token=") < 0 && frag.indexOf("error=") < 0) return;
-    var got = {};
-    frag.split("&").forEach(function (pair) {
-      var i = pair.indexOf("=");
-      if (i > 0) got[pair.slice(0, i)] = decodeURIComponent(pair.slice(i + 1).replace(/\+/g, " "));
-    });
-    history.replaceState(null, "", location.pathname + location.search);
-    var want = null;
-    try { want = localStorage.getItem(STATE_KEY); } catch (e) {}
-    try { localStorage.removeItem(STATE_KEY); } catch (e) {}
-    if (got.error) { authError = new Error(got.error_description || got.error); return; }
-    // A token arriving without the state we set is not one we asked for.
-    if (!want || got.state !== want) { authError = new Error("sign-in did not match this page"); return; }
-    storeToken(got.access_token, got.expires_in);
-    try { localStorage.setItem("habits.authed", "1"); localStorage.removeItem(TRIED_KEY); } catch (e) {}
-  }
-
-  function beginAuth() {
-    var c = cfg();
-    var nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
-    try {
-      localStorage.setItem(STATE_KEY, nonce);
-      localStorage.setItem(TRIED_KEY, String(Date.now()));
-    } catch (e) {}
-    var url = "https://accounts.google.com/o/oauth2/v2/auth" +
-      "?client_id=" + encodeURIComponent(c.clientId) +
-      "&redirect_uri=" + encodeURIComponent(redirectUri()) +
-      "&response_type=token" +
-      "&scope=" + encodeURIComponent(scope()) +
-      "&include_granted_scopes=true" +
-      "&state=" + encodeURIComponent(nonce);
-    location.replace(url);
-    // Nothing after this runs; the promise never settles because the page is
-    // on its way out.
-    return new Promise(function () {});
-  }
-
-  /* A renewal is silent when the grant already exists, so it is worth doing
-     without a tap — but only if sign-in has worked here before, and not more
-     than once a minute, or a rejected grant would redirect in a circle. */
-  function mayRetrySilently() {
-    try {
-      if (localStorage.getItem("habits.authed") !== "1") return false;
-      var last = Number(localStorage.getItem(TRIED_KEY) || 0);
-      return Date.now() - last > 60000;
-    } catch (e) { return false; }
-  }
-
   function authorise(interactive) {
     var c = cfg();
     if (!c.clientId || !c.sheetId) return Promise.reject(new Error("not configured"));
-    if (authError) { var e = authError; authError = null; return Promise.reject(e); }
-    var t = storedToken();
-    if (t) { token = t; return Promise.resolve(t); }
-    if (interactive || mayRetrySilently()) return beginAuth();
-    return Promise.reject(new Error("sign-in needed"));
-  }
 
-  var token = null;
+    var cached = storedToken();
+    if (cached) { token = cached; return Promise.resolve(cached); }
+
+    // No tap behind this call: say so and let the page offer a button. This
+    // is the line that keeps the popup prompt from looping.
+    if (!interactive) return Promise.reject(new Error("sign-in needed"));
+
+    if (!gsiLoaded()) return Promise.reject(new Error("Google sign-in is still loading — tap again"));
+
+    return new Promise(function (resolve, reject) {
+      if (!tokenClient || tokenClient._id !== c.clientId || tokenClient._scope !== scope()) {
+        tokenClient = google.accounts.oauth2.initTokenClient({
+          client_id: c.clientId,
+          scope: scope(),
+          callback: function () {}
+        });
+        tokenClient._id = c.clientId;
+        tokenClient._scope = scope();
+      }
+      tokenClient.callback = function (resp) {
+        if (resp.error) return reject(new Error(resp.error_description || resp.error));
+        token = resp.access_token;
+        storeToken(resp.access_token, resp.expires_in);
+        try { localStorage.setItem("habits.authed", "1"); } catch (e) {}
+        resolve(token);
+      };
+      tokenClient.error_callback = function (err) {
+        reject(new Error((err && err.type) || "sign-in cancelled"));
+      };
+      // Built and called inside the tap, so the browser still counts it as
+      // user-opened. "" reuses an existing grant instead of asking again.
+      tokenClient.requestAccessToken({ prompt: "" });
+    });
+  }
 
   function scope() {
     // Narrow by default. drive.file covers only files this app created or the
