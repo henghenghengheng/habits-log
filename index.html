@@ -157,20 +157,17 @@
     <h2 id="setupTitle">Connect to your sheet</h2>
     <p id="why"></p>
     <div id="fields">
-      <label for="clientId">Google OAuth client ID</label>
-      <input id="clientId" type="text" inputmode="url" autocomplete="off"
+      <label for="api">Web app URL</label>
+      <input id="api" type="text" inputmode="url" autocomplete="off"
              autocapitalize="off" spellcheck="false"
-             placeholder="…apps.googleusercontent.com">
-      <label for="sheetId">Sheet ID</label>
-      <input id="sheetId" type="text" autocomplete="off" autocapitalize="off"
-             spellcheck="false" placeholder="from the sheet's URL">
-      <label for="tabName">Tab name</label>
-      <input id="tabName" type="text" autocomplete="off" autocapitalize="off"
-             spellcheck="false" placeholder="Habits">
+             placeholder="https://script.google.com/macros/s/…/exec">
+      <label for="key">Key</label>
+      <input id="key" type="text" autocomplete="off" autocapitalize="off"
+             spellcheck="false" placeholder="the KEY from the script">
     </div>
-    <button class="solid" id="save" type="button">Save and sign in</button>
-    <p class="fine" id="fine">Stored in this browser only. Nothing is sent
-      anywhere but Google.</p>
+    <button class="solid" id="save" type="button">Save</button>
+    <p class="fine" id="fine">Stored in this browser only, and sent only to
+      that URL.</p>
   </section>
 
   <footer>
@@ -179,7 +176,6 @@
   </footer>
 </div>
 
-<script src="https://accounts.google.com/gsi/client" async defer></script>
 <script>
 (function () {
   "use strict";
@@ -190,9 +186,10 @@
   var CFG_KEY = "habits.cfg.v1";
 
   /* ---------- two ways to reach the sheet ----------
-     Served by the habit server itself, this page uses that server and you
-     never sign in. Served from anywhere else -- GitHub Pages -- it talks to
-     the Sheets API directly with a Google token. Same screen either way. */
+     Served by the habit server itself, this page uses that server. Served
+     from anywhere else -- GitHub Pages -- it calls an Apps Script web app
+     that runs inside the sheet owner's own Google account. Same screen
+     either way, and neither one holds a Google credential. */
   var backend = null;
   var state = null;          // {habits, days, today}
   var selected = null;       // YYYY-MM-DD
@@ -229,12 +226,12 @@
     try { localStorage.setItem(CFG_KEY, JSON.stringify(v)); } catch (e) {}
   }
 
-  /* A setup link can carry the two ids in the fragment:
-       …/habits-log/#id=<client id>&sheet=<sheet id>&tab=Habits
+  /* A setup link carries the endpoint in the fragment:
+       …/habits-log/#api=<web app url>&key=<key>
      The fragment is the one part of a URL a browser never sends to the
-     server, so opening the link does not hand the ids to GitHub. They are
-     saved here and the fragment is stripped straight away, so the address
-     bar — and anything that later copies it — keeps nothing. */
+     server, so opening the link does not hand the endpoint to GitHub. It is
+     saved here and the fragment stripped straight away, so the address bar —
+     and anything that later copies it — keeps nothing. */
   function adoptFragment() {
     var frag = location.hash.replace(/^#/, "");
     if (!frag) return;
@@ -243,9 +240,8 @@
       var i = pair.indexOf("=");
       if (i < 1) return;
       var k = pair.slice(0, i), v = decodeURIComponent(pair.slice(i + 1));
-      if (k === "id") { got.clientId = v; any = true; }
-      else if (k === "sheet") { got.sheetId = v; any = true; }
-      else if (k === "tab") { got.tab = v; any = true; }
+      if (k === "api") { got.api = v; any = true; }
+      else if (k === "key") { got.key = v; any = true; }
     });
     if (!any) return;
     var c = cfg();
@@ -414,210 +410,44 @@
     });
   }
 
-  /* ---------- backend: Google Sheets, straight from the browser ----------
-     Dates in the sheet are serial numbers counted from 1899-12-30 and the
-     ticks are booleans, which is what UNFORMATTED_VALUE returns. Rows and
-     columns are located by matching the sheet's own first column and header
-     row, never by arithmetic, so a sorted sheet or an inserted habit still
-     lands the right cell. */
-  var EPOCH = Date.UTC(1899, 11, 30);
-  var DAY = 86400000;
-  function fromSerial(n) {
-    var d = new Date(EPOCH + Math.round(n) * DAY);
-    return d.getUTCFullYear() + "-" +
-      String(d.getUTCMonth() + 1).padStart(2, "0") + "-" +
-      String(d.getUTCDate()).padStart(2, "0");
-  }
-  function colLetter(i) {           // 0 -> A
-    var out = "";
-    i += 1;
-    while (i > 0) { var r = (i - 1) % 26; out = String.fromCharCode(65 + r) + out; i = (i - r - 1) / 26; }
-    return out;
-  }
+  /* ---------- backend: the Apps Script web app ----------
+     Everything that knows about the spreadsheet lives in the script, which
+     runs inside the owner's own Google account and already has permission
+     to write. So this page holds no Google credential, shows no sign-in,
+     and has no token to expire — it just calls a URL.
 
-  /* ---------- Google sign-in ----------
-     Google's token client opens a popup, and that is the only browser flow
-     it still offers a client made today: the redirect (implicit) flow is
-     refused, whatever is registered against the client.
+     One request does both jobs: any queued ticks go up and the merged state
+     comes back, so a write and a refresh are a single round trip.
 
-     A popup is fine as long as a tap opens it. What broke the phone was
-     asking for a token during page load, with no tap behind it — iOS blocks
-     that, and allowing popups does not help because the next load asks
-     again, so the prompt returns forever. So: never request a token except
-     from inside a tap handler, keep the script loaded in advance so no
-     network round trip can break the gesture, and cache the token for its
-     full hour so the popup is a rare event rather than a per-launch one. */
-
-  var TOK_KEY = "habits.tok.v1";
-  var token = null;
-  var tokenClient = null;
-
-  function gsiLoaded() {
-    return !!(window.google && google.accounts && google.accounts.oauth2);
-  }
-
-  function storedToken() {
-    try {
-      var t = JSON.parse(localStorage.getItem(TOK_KEY) || "null");
-      if (!t || !t.access_token) return null;
-      // 60s of slack: a token about to lapse mid-request is no use.
-      if (t.expires_at - Date.now() < 60000) return null;
-      if (t.scope !== scope()) return null;        // the wide/narrow switch
-      return t.access_token;
-    } catch (e) { return null; }
-  }
-  function storeToken(access_token, expires_in) {
-    try {
-      localStorage.setItem(TOK_KEY, JSON.stringify({
-        access_token: access_token,
-        expires_at: Date.now() + (Number(expires_in) || 3600) * 1000,
-        scope: scope()
-      }));
-    } catch (e) {}
-  }
-  function forgetToken() {
-    try { localStorage.removeItem(TOK_KEY); } catch (e) {}
-  }
-
-  function authorise(interactive) {
-    var c = cfg();
-    if (!c.clientId || !c.sheetId) return Promise.reject(new Error("not configured"));
-
-    var cached = storedToken();
-    if (cached) { token = cached; return Promise.resolve(cached); }
-
-    // No tap behind this call: say so and let the page offer a button. This
-    // is the line that keeps the popup prompt from looping.
-    if (!interactive) return Promise.reject(new Error("sign-in needed"));
-
-    if (!gsiLoaded()) return Promise.reject(new Error("Google sign-in is still loading — tap again"));
-
-    return new Promise(function (resolve, reject) {
-      if (!tokenClient || tokenClient._id !== c.clientId || tokenClient._scope !== scope()) {
-        tokenClient = google.accounts.oauth2.initTokenClient({
-          client_id: c.clientId,
-          scope: scope(),
-          callback: function () {}
-        });
-        tokenClient._id = c.clientId;
-        tokenClient._scope = scope();
-      }
-      tokenClient.callback = function (resp) {
-        if (resp.error) return reject(new Error(resp.error_description || resp.error));
-        token = resp.access_token;
-        storeToken(resp.access_token, resp.expires_in);
-        try { localStorage.setItem("habits.authed", "1"); } catch (e) {}
-        resolve(token);
-      };
-      tokenClient.error_callback = function (err) {
-        reject(new Error((err && err.type) || "sign-in cancelled"));
-      };
-      // Built and called inside the tap, so the browser still counts it as
-      // user-opened. "" reuses an existing grant instead of asking again.
-      tokenClient.requestAccessToken({ prompt: "" });
-    });
-  }
-
-  function scope() {
-    // Narrow by default. drive.file covers only files this app created or the
-    // user opened with it; if Google refuses the sheet we offer the wider one
-    // rather than asking for it up front.
-    return cfg().wide
-      ? "https://www.googleapis.com/auth/spreadsheets"
-      : "https://www.googleapis.com/auth/drive.file";
-  }
-
-  function sheetsFetch(path, init) {
-    var c = cfg();
-    init = init || {};
-    init.headers = Object.assign({ Authorization: "Bearer " + token }, init.headers || {});
-    return fetch("https://sheets.googleapis.com/v4/spreadsheets/" +
-                 encodeURIComponent(c.sheetId) + path, init)
-      .then(function (r) {
-        return r.json().catch(function () { return {}; }).then(function (d) {
-          if (!r.ok) {
-            var e = new Error((d.error && d.error.message) || ("HTTP " + r.status));
-            e.status = r.status;
-            if (r.status === 401) { token = null; forgetToken(); }
-            throw e;
-          }
-          return d;
-        });
-      });
-  }
-
-  var sheetRows = null;             // raw grid, kept so writes can find cells
-
-  var googleBackend = {
-    name: "google",
-    load: function () {
-      return authorise(false).then(readSheet);
-    },
-    write: function (ticks) {
-      return authorise(false).then(function () {
-        var c = cfg();
-        var tab = c.tab || "Habits";
-        var header = sheetRows[0].map(function (x) { return String(x).trim(); });
-        var data = [];
-        ticks.forEach(function (t) {
-          var col = header.indexOf(t.h);
-          if (col < 1) return;                       // unknown habit: skip, never guess
-          for (var r = 1; r < sheetRows.length; r++) {
-            var row = sheetRows[r];
-            if (row && row.length && fromSerial(row[0]) === t.d) {
-              data.push({
-                range: tab + "!" + colLetter(col) + (r + 1),
-                values: [[!!t.v]]
-              });
-              return;
-            }
-          }
-        });
-        if (!data.length) return readSheet();
-        return sheetsFetch("/values:batchUpdate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ valueInputOption: "RAW", data: data })
-        }).then(readSheet);
-      });
-    }
+     GET, not POST, on purpose. Apps Script answers a web app with a 302 to
+     googleusercontent.com, and a redirected POST is turned into a GET by
+     the browser, which loses the body and the reply. A GET survives the
+     redirect intact and needs no CORS preflight either. The payload is a
+     handful of ticks, so the query string is ample. */
+  var apiBackend = {
+    name: "api",
+    load: function () { return call([]); },
+    write: function (ticks) { return call(ticks); }
   };
 
-  function readSheet() {
+  function call(ticks) {
     var c = cfg();
-    var tab = c.tab || "Habits";
-    return sheetsFetch("/values/" + encodeURIComponent(tab + "!A1:Z5000") +
-                       "?valueRenderOption=UNFORMATTED_VALUE")
-      .then(function (d) {
-        sheetRows = d.values || [];
-        if (!sheetRows.length) throw new Error("that tab is empty");
-        var header = sheetRows[0].map(function (x) { return String(x).trim(); });
-        var habits = header.slice(1).filter(Boolean);
-        var byDate = {};
-        for (var r = 1; r < sheetRows.length; r++) {
-          var row = sheetRows[r];
-          if (!row || !row.length || typeof row[0] !== "number") continue;
-          byDate[fromSerial(row[0])] = habits.map(function (_, i) {
-            return row[i + 1] === true || row[i + 1] === 1 ? 1 : 0;
-          });
-        }
-        var today = iso(new Date()), days = {};
-        for (var i = WINDOW_DAYS - 1; i >= 0; i--) {
-          var d = new Date(); d.setDate(d.getDate() - i);
-          var key = iso(d);
-          if (key in byDate) days[key] = byDate[key];
-        }
-        return { ok: true, today: today, habits: habits, days: days };
-      });
+    if (!c.api || !c.key) return Promise.reject(new Error("not configured"));
+    var url = c.api +
+      (c.api.indexOf("?") < 0 ? "?" : "&") +
+      "key=" + encodeURIComponent(c.key) +
+      "&days=" + encodeURIComponent(WINDOW_DAYS);
+    if (ticks && ticks.length) url += "&ticks=" + encodeURIComponent(JSON.stringify(ticks));
+    return fetch(url, { cache: "no-store" }).then(readJson);
   }
 
   /* ---------- choosing one ---------- */
   function choose() {
-    // Probe this origin first: if the habit server answers, use it and skip
-    // sign-in entirely.
+    // Probe this origin first: if the habit server answers, use it and the
+    // page needs no configuring at all.
     return fetch("/habits/state?days=1", { cache: "no-store" })
-      .then(function (r) { return r.ok ? serverBackend : googleBackend; })
-      .catch(function () { return googleBackend; });
+      .then(function (r) { return r.ok ? serverBackend : apiBackend; })
+      .catch(function () { return apiBackend; });
   }
 
   function load() {
@@ -673,22 +503,12 @@
     var c = cfg();
     var box = document.getElementById("setup");
     var msg;
-    if (err && err.status === 404) {
-      msg = "Signed in, but Google will not show that sheet to this app. " +
-            "That is what the narrow drive.file permission does when the file " +
-            "was created by something else. Tick wider access below and sign " +
-            "in again, or check the sheet ID.";
-      c.offerWide = true;
-    } else if (err && (err.status === 403 || err.status === 401)) {
-      msg = "Google refused: " + err.message;
-      c.offerWide = true;
-    } else if (!c.clientId || !c.sheetId) {
-      msg = "This copy talks to Google directly, so it needs a web OAuth " +
-            "client ID of your own and the sheet's ID. Both live in this " +
-            "browser only.";
-    } else if (err && err.message === "sign-in needed") {
-      msg = "Signed out — Google tokens last an hour. Tap below to sign in " +
-            "again; it will not ask for permission a second time.";
+    if (!c.api || !c.key) {
+      msg = "This copy reaches the sheet through a small Apps Script web " +
+            "app in your own Google account. Paste its URL and key, or just " +
+            "open the setup link once and it fills itself in.";
+    } else if (err && /bad key/i.test(err.message)) {
+      msg = "The script answered, but the key does not match the one in it.";
     } else {
       msg = err ? err.message : "Not connected.";
     }
@@ -696,32 +516,18 @@
     // Nothing is loading any more; leaving the subhead on "Loading…" under a
     // visible setup form reads as a hang.
     if (!state) elSub.textContent = "Not connected yet";
-    document.getElementById("clientId").value = c.clientId || "";
-    document.getElementById("sheetId").value = c.sheetId || "";
-    document.getElementById("tabName").value = c.tab || "Habits";
-    var fine = document.getElementById("fine");
-    if (c.offerWide) {
-      fine.innerHTML = '<label style="display:flex;gap:8px;align-items:center">' +
-        '<input type="checkbox" id="wide"' + (c.wide ? " checked" : "") + '> ' +
-        'Allow access to my spreadsheets (wider, but works when drive.file will not)</label>';
-    }
+    document.getElementById("api").value = c.api || "";
+    document.getElementById("key").value = c.key || "";
     box.hidden = false;
   }
 
   document.getElementById("save").addEventListener("click", function () {
     var c = cfg();
-    c.clientId = document.getElementById("clientId").value.trim();
-    c.sheetId = document.getElementById("sheetId").value.trim()
-      .replace(/^https:\/\/docs\.google\.com\/spreadsheets\/d\//, "").split("/")[0];
-    c.tab = document.getElementById("tabName").value.trim() || "Habits";
-    var w = document.getElementById("wide");
-    if (w) c.wide = w.checked;
+    c.api = document.getElementById("api").value.trim();
+    c.key = document.getElementById("key").value.trim();
     setCfg(c);
-    token = null; forgetToken(); backend = googleBackend;
-    setStatus("Signing in…");
-    authorise(true)
-      .then(function () { document.getElementById("setup").hidden = true; return load(); })
-      .catch(function (e) { setStatus("Sign-in failed", "error"); showSetup(e); });
+    backend = apiBackend;
+    load();
   });
 
   /* ---------- events ---------- */
